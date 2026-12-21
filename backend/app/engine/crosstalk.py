@@ -4,7 +4,7 @@ import math
 from collections import defaultdict
 from typing import Any
 
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point, Polygon
 from shapely.strtree import STRtree
 
 from app.ir.models import BoardIR, NetBinding, NoiseFinding, StackupConfig, TrackIR
@@ -97,6 +97,68 @@ def _parallel_overlap_mm(a: TrackIR, b: TrackIR) -> float:
     return max(0.0, hi - lo)
 
 
+def _layer_z_index(layer: str, layer_count: int) -> int | None:
+    if layer == "top":
+        return 0
+    if layer == "bottom":
+        return max(1, layer_count - 1)
+    if layer.startswith("inner"):
+        suffix = layer[5:]
+        if suffix.isdigit():
+            return int(suffix)
+    return None
+
+
+def _build_inner_plane_map(board: BoardIR) -> dict[int, list[Polygon]]:
+    """Build Shapely polygons of large inner-layer plane pours (>= 10 mm^2) keyed by z-index."""
+    planes: dict[int, list[Polygon]] = defaultdict(list)
+    for pour in board.copper_pours:
+        if not pour.layer.startswith("inner") or pour.area_mm2 < 10.0:
+            continue
+        z = _layer_z_index(pour.layer, board.stackup.layer_count)
+        if z is None:
+            continue
+        try:
+            poly = Polygon(pour.polygon)
+            if not poly.is_valid:
+                poly = poly.buffer(0)
+            if isinstance(poly, Polygon) and poly.area >= 10.0:
+                planes[z].append(poly)
+            elif hasattr(poly, "geoms"):
+                for g in poly.geoms:
+                    if isinstance(g, Polygon) and g.area >= 10.0:
+                        planes[z].append(g)
+        except Exception:
+            continue
+    return planes
+
+
+def _is_shielded_by_plane(
+    at: TrackIR,
+    vt: TrackIR,
+    layer_count: int,
+    inner_planes: dict[int, list[Polygon]],
+) -> bool:
+    if not inner_planes:
+        return False
+    za = _layer_z_index(at.layer, layer_count)
+    zb = _layer_z_index(vt.layer, layer_count)
+    if za is None or zb is None or abs(za - zb) <= 1:
+        return False
+    lo, hi = (za, zb) if za < zb else (zb, za)
+    mid = Point(0.25 * (at.x1 + at.x2 + vt.x1 + vt.x2), 0.25 * (at.y1 + at.y2 + vt.y1 + vt.y2))
+    mid_a = Point(0.5 * (at.x1 + at.x2), 0.5 * (at.y1 + at.y2))
+    mid_b = Point(0.5 * (vt.x1 + vt.x2), 0.5 * (vt.y1 + vt.y2))
+    for z in range(lo + 1, hi):
+        polys = inner_planes.get(z)
+        if not polys:
+            continue
+        for poly in polys:
+            if poly.contains(mid) or (poly.contains(mid_a) and poly.contains(mid_b)):
+                return True
+    return False
+
+
 def analyze_crosstalk(
     board: BoardIR,
     bindings: list[NetBinding],
@@ -123,6 +185,10 @@ def analyze_crosstalk(
 
     vic_lines = [LineString([(t.x1, t.y1), (t.x2, t.y2)]) for t in vic_tracks]
     vic_tree = STRtree(vic_lines)
+    inner_planes = _build_inner_plane_map(board)
+    full_board_dielectric = max(
+        0.1, board.stackup.board_thickness_mm - 2.0 * (board.stackup.copper_thickness_um / 1000.0)
+    )
 
     # Accumulate stats per (agg_net, vic_net) pair
     pair_stats: dict[tuple[str, str], dict[str, Any]] = defaultdict(
@@ -156,8 +222,17 @@ def analyze_crosstalk(
             center_dist = aline.distance(vic_lines[int(ci)])
             edge_gap = max(0.05, center_dist - 0.5 * (at.width_mm + vt.width_mm))
             same_layer = at.layer == vt.layer
-            # Account for opposite-layer dielectric separation
-            eff_gap = edge_gap if same_layer else math.hypot(edge_gap, board.stackup.effective_h_mm)
+            # Account for inner-plane shielding and opposite-layer dielectric separation
+            if not same_layer:
+                if _is_shielded_by_plane(at, vt, board.stackup.layer_count, inner_planes):
+                    continue
+                if board.stackup.layer_count >= 4 and {at.layer, vt.layer} == {"top", "bottom"}:
+                    vert_sep = full_board_dielectric
+                else:
+                    vert_sep = board.stackup.effective_h_mm
+                eff_gap = math.hypot(edge_gap, vert_sep)
+            else:
+                eff_gap = edge_gap
             if eff_gap > search_radius_mm:
                 continue
 
@@ -198,12 +273,13 @@ def analyze_crosstalk(
         # t_d ~ 6.5 ps/mm * par_len
         td_ns = 0.0065 * par_len
         sat = min(1.0, (2.0 * td_ns) / tr_ns)
-        est_next_mv = max(1.0, v_swing * 1000.0 * rlc["kb_next"] * max(0.08, sat))
+        est_next_mv = max(0.1, v_swing * 1000.0 * rlc["kb_next"] * sat)
 
-        # Risk score (0..100) weighted by victim sensitivity & switching speed
+        # Risk score (0..100) weighted by coupling factor, victim sensitivity & switching speed
+        k_ind = rlc["k_ind"]
         sens_mult = 1.35 if vic_b.category in ("adc", "analog") else 1.0
         freq_mult = 1.0 + min(0.6, math.log10(max(1e3, freq) / 1e3) * 0.15)
-        raw_score = (par_len / 6.0) * 28.0 + (0.6 / max(0.12, gap)) * 18.0 + (est_next_mv / 120.0) * 30.0
+        raw_score = (par_len / 6.0) * 28.0 * min(1.0, k_ind * 3.0) + k_ind * 36.0 + (est_next_mv / 120.0) * 35.0
         score = round(min(100.0, raw_score * sens_mult * freq_mult), 1)
 
         if score < 18.0:
@@ -213,9 +289,20 @@ def analyze_crosstalk(
         agg_lbl = agg_b.firmware_label or agg_net
         vic_lbl = vic_b.firmware_label or vic_net
 
+        target_gap = max(0.6, 3.0 * board.stackup.effective_h_mm)
+        if gap < target_gap:
+            layout_rec = (
+                f"2) 레이아웃: {agg_net}와 {vic_net} 간격을 {target_gap:.2f} mm 이상 띄우거나 "
+                "비아 스티칭된 GND 가드 트레이스를 삽입하세요."
+            )
+        else:
+            layout_rec = (
+                f"2) 레이아웃: 현재 간격({gap:.2f} mm)은 3H 기준({target_gap:.2f} mm)을 만족하므로 "
+                f"평행 구간({par_len:.1f} mm)을 줄이거나 비아 스티칭된 GND 가드 트레이스를 추가하세요."
+            )
         rec = (
             f"1) 펌웨어: {agg_lbl}의 GPIO 슬루레이트를 낮춰(예: GPIO_SPEED_FREQ_LOW/MEDIUM) 상승 시간을 늘리세요. "
-            f"2) 레이아웃: {agg_net}와 {vic_net} 간격을 {max(0.6, 3*board.stackup.effective_h_mm):.2f} mm 이상 띄우거나 비아 스티칭된 GND 가드 트레이스를 삽입하세요."
+            f"{layout_rec}"
         )
         if vic_b.category == "adc":
             rec += " 3) ADC: 샘플링 시간을 늘리거나 공격 신호의 스위칭 에지를 피해 변환을 트리거하세요."

@@ -38,7 +38,7 @@ def analyze_emi(
     gnd_union_by_layer: dict[str, object] = {}
     layer_polys: dict[str, list[Polygon]] = defaultdict(list)
     for pour in board.copper_pours:
-        if pour.net in _GND_NETS or pour.net is None:
+        if pour.net in _GND_NETS:
             try:
                 poly = Polygon(pour.polygon)
                 if not poly.is_valid:
@@ -54,7 +54,34 @@ def analyze_emi(
         except Exception:
             pass
 
+    def _inner_index(lyr: str) -> int:
+        return int(lyr[5:]) if lyr.startswith("inner") and lyr[5:].isdigit() else 999
+
+    inner_gnd_layers = sorted(
+        [lyr for lyr in gnd_union_by_layer if lyr.startswith("inner")],
+        key=_inner_index,
+    )
+
     def _opposite_layer(lyr: str) -> str | None:
+        if board.stackup.layer_count >= 4:
+            if lyr == "top":
+                for cand in inner_gnd_layers:
+                    if cand in gnd_union_by_layer:
+                        return cand
+                return "bottom" if "bottom" in gnd_union_by_layer else None
+            if lyr == "bottom":
+                for cand in reversed(inner_gnd_layers):
+                    if cand in gnd_union_by_layer:
+                        return cand
+                return "top" if "top" in gnd_union_by_layer else None
+            if lyr.startswith("inner"):
+                idx = _inner_index(lyr)
+                adj = sorted(
+                    [c for c in gnd_union_by_layer if c != lyr],
+                    key=lambda c: abs((0 if c == "top" else (board.stackup.layer_count - 1 if c == "bottom" else _inner_index(c))) - idx),
+                )
+                return adj[0] if adj else None
+            return None
         if lyr == "top":
             return "bottom" if "bottom" in gnd_union_by_layer else None
         if lyr == "bottom":
@@ -98,6 +125,8 @@ def analyze_emi(
             continue
         uncov = net_uncovered.get(net, 0.0)
         gap_ratio = uncov / max(0.1, total_len)
+        if uncov < 1.2 or gap_ratio < 0.12:
+            continue
         b = by_net[net]
         freq = b.freq_hz or 100e3
         # Radiation proxy: length * sqrt(f/1MHz) * gap penalty

@@ -89,12 +89,23 @@ def analyze_si(
             continue
 
         detail = ", ".join(f"{net}:{l:.1f}mm({v}비아)" for _, net, l, v, _ in mapped_nets)
-        rec = (
-            f"{bus.name} 배선 길이 편차를 {skew_warn_mm:.1f} mm 이내로 맞추세요"
-            + (" (짧은 선에 서펜타인 등길이 패턴 적용)." if skew_mm > skew_warn_mm else ".")
-            + f" 신호선당 비아는 1개 이하로 유지하고 목표 임피던스({'90Ω 차동' if bus.kind=='USB' else '50Ω 단일'})를 확인하세요 (추정 Z0 ≈ {z0:.0f}Ω)."
-            + (f" 링잉 발생 시 {bus.name} 클럭 분주비 또는 GPIO 속도를 낮추는 것을 권장합니다." if freq >= 20e6 else "")
-        )
+        rec_parts: list[str] = []
+        if skew_mm > skew_warn_mm:
+            rec_parts.append(
+                f"{bus.name} 배선 길이 편차({skew_mm:.1f} mm)를 {skew_warn_mm:.1f} mm 이내로 맞추세요 "
+                "(짧은 선에 서펜타인 등길이 패턴 적용)."
+            )
+        else:
+            rec_parts.append(f"{bus.name} 배선 길이 편차({skew_mm:.1f} mm)는 허용 범위({skew_warn_mm:.1f} mm 이내)입니다.")
+        if max_vias >= 2:
+            rec_parts.append("신호선당 비아 수를 1개 이하로 줄이세요.")
+        if z0 > 85.0 or z0 < 35.0:
+            target_z = "90Ω 차동" if bus.kind == "USB" else "50Ω 단일"
+            lumped_note = " (단, 짧은 배선·저속 클럭 구간이라 실동작 영향은 낮음)" if (max_l < 25.0 and freq < 15e6) else ""
+            rec_parts.append(f"목표 임피던스({target_z})를 확인하세요 (추정 Z0 ≈ {z0:.0f}Ω){lumped_note}.")
+        if freq >= 20e6:
+            rec_parts.append(f"링잉 발생 시 {bus.name} 클럭 분주비 또는 GPIO 속도를 낮추는 것을 권장합니다.")
+        rec = " ".join(rec_parts)
 
         findings.append(
             NoiseFinding(

@@ -1,11 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import MappingPanel from "./components/MappingPanel";
 import PcbCanvas from "./components/PcbCanvas";
 import SpicePanel from "./components/SpicePanel";
 import type { AnalysisReport, HealthStatus, NetBinding, NoiseFinding } from "./types";
+import { buildDiagnosticLogMarkdown, exportDiagnosticLog } from "./utils/exportLog";
 
 type Tab = "findings" | "spice" | "mapping";
 type DomainFilter = "all" | "crosstalk" | "si" | "pi" | "emi";
+type AnalysisSource =
+  | { kind: "benchmark" }
+  | { kind: "upload"; gerberFile: File; iocFile: File };
 
 const DOMAIN_LABELS: Record<DomainFilter, string> = {
   all: "전체",
@@ -32,6 +36,17 @@ export default function App() {
   const [selectedFinding, setSelectedFinding] = useState<NoiseFinding | null>(null);
   const [layerCount, setLayerCount] = useState(2);
   const [boardThicknessMm, setBoardThicknessMm] = useState(1.6);
+  const [lastSource, setLastSource] = useState<AnalysisSource | null>(null);
+  const [copiedLog, setCopiedLog] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     fetch("/api/health")
@@ -48,6 +63,7 @@ export default function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          auto_detect_layers: true,
           stackup: {
             layer_count: layerCount,
             board_thickness_mm: boardThicknessMm,
@@ -61,6 +77,9 @@ export default function App() {
         throw new Error(err.detail || "분석 요청에 실패했습니다.");
       }
       const data: AnalysisReport = await resp.json();
+      setLastSource({ kind: "benchmark" });
+      setLayerCount(data.stackup.layer_count);
+      setBoardThicknessMm(data.stackup.board_thickness_mm);
       setReport(data);
       setSelectedFinding(data.findings[0] ?? null);
     } catch (e) {
@@ -79,7 +98,7 @@ export default function App() {
       setError("거버 .zip 파일과 STM32 .ioc 파일을 모두 선택해 주세요.");
       return;
     }
-    form.set("layer_count", String(layerCount));
+    form.delete("layer_count");
     form.set("board_thickness_mm", String(boardThicknessMm));
     setLoading(true);
     setError("");
@@ -88,6 +107,51 @@ export default function App() {
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({ detail: "업로드 분석에 실패했습니다." }));
         throw new Error(err.detail || "업로드 분석에 실패했습니다.");
+      }
+      const data: AnalysisReport = await resp.json();
+      setLastSource({ kind: "upload", gerberFile: zf, iocFile: ic });
+      setLayerCount(data.stackup.layer_count);
+      setBoardThicknessMm(data.stackup.board_thickness_mm);
+      setReport(data);
+      setSelectedFinding(data.findings[0] ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const reanalyzeCurrentBoard = async () => {
+    if (!lastSource || loading) return;
+    setLoading(true);
+    setError("");
+    try {
+      let resp: Response;
+      if (lastSource.kind === "benchmark") {
+        resp = await fetch("/api/analyze/paths", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            auto_detect_layers: false,
+            stackup: {
+              layer_count: layerCount,
+              board_thickness_mm: boardThicknessMm,
+              copper_thickness_um: 35,
+              dielectric_er: 4.4,
+            },
+          }),
+        });
+      } else {
+        const form = new FormData();
+        form.set("gerber_zip", lastSource.gerberFile);
+        form.set("ioc_file", lastSource.iocFile);
+        form.set("layer_count", String(layerCount));
+        form.set("board_thickness_mm", String(boardThicknessMm));
+        resp = await fetch("/api/analyze/upload", { method: "POST", body: form });
+      }
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ detail: "재분석 요청에 실패했습니다." }));
+        throw new Error(err.detail || "재분석 요청에 실패했습니다.");
       }
       const data: AnalysisReport = await resp.json();
       setReport(data);
@@ -99,9 +163,50 @@ export default function App() {
     }
   };
 
+  const stackupDirty =
+    !!report &&
+    (layerCount !== report.stackup.layer_count ||
+      boardThicknessMm !== report.stackup.board_thickness_mm);
+
+  const layerOptions = [2, 4, 6, 8].includes(layerCount)
+    ? [2, 4, 6, 8]
+    : [...[2, 4, 6, 8], layerCount].sort((a, b) => a - b);
+
   const visibleFindings = (report?.findings ?? []).filter(
     (f) => domainFilter === "all" || f.domain === domainFilter
   );
+
+  const handleCopyLog = async () => {
+    if (!report) return;
+    const text = buildDiagnosticLogMarkdown(report, visibleFindings, domainFilter);
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
+      setCopiedLog(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedLog(false), 1800);
+    } else {
+      setError("클립보드 복사에 실패했습니다. MD/JSON 다운로드 버튼을 이용해 주세요.");
+    }
+  };
 
   const applyLlmSuggestions = (sugs: NetBinding[]) => {
     if (!report || sugs.length === 0) return;
@@ -128,10 +233,11 @@ export default function App() {
           <label className="stack-select">
             적층 수:
             <select value={layerCount} onChange={(e) => setLayerCount(Number(e.target.value))}>
-              <option value={2}>2층</option>
-              <option value={4}>4층</option>
-              <option value={6}>6층</option>
-              <option value={8}>8층</option>
+              {layerOptions.map((n) => (
+                <option key={n} value={n}>
+                  {n}층
+                </option>
+              ))}
             </select>
           </label>
           <label className="stack-select">
@@ -148,6 +254,15 @@ export default function App() {
               <option value={2.0}>2.0 mm</option>
             </select>
           </label>
+          <button
+            type="button"
+            className={`btn-secondary btn-reanalyze ${stackupDirty ? "dirty" : ""}`}
+            onClick={reanalyzeCurrentBoard}
+            disabled={!lastSource || loading}
+            title="선택한 적층 수/두께로 현재 보드를 다시 분석합니다"
+          >
+            {loading && report ? "재분석 중..." : "재분석"}
+          </button>
           <button className="btn-primary" onClick={loadBenchmark} disabled={loading}>
             {loading ? "데모 보드 분석 중..." : "데모 보드 불러오기 (STM32 Black Pill)"}
           </button>
@@ -238,6 +353,43 @@ export default function App() {
                       {DOMAIN_LABELS[d]}
                     </button>
                   ))}
+                </div>
+                <div className="export-row">
+                  <span className="muted tiny">로그 내보내기 ({visibleFindings.length}건)</span>
+                  <div className="export-actions">
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={!report}
+                      onClick={() => exportDiagnosticLog(report, visibleFindings, domainFilter, "json")}
+                    >
+                      JSON
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={!report}
+                      onClick={() => exportDiagnosticLog(report, visibleFindings, domainFilter, "md")}
+                    >
+                      MD
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={!report}
+                      onClick={() => exportDiagnosticLog(report, visibleFindings, domainFilter, "csv")}
+                    >
+                      CSV
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn-sm ${copiedLog ? "copied" : ""}`}
+                      disabled={!report}
+                      onClick={handleCopyLog}
+                    >
+                      {copiedLog ? "복사됨" : "복사"}
+                    </button>
+                  </div>
                 </div>
                 <div className="finding-list">
                   {visibleFindings.map((f) => (

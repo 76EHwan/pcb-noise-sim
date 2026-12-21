@@ -50,6 +50,8 @@ class PadIR(BaseModel):
     size_y: float = 0.5
     hole_size_mm: float = 0.0
     pad_type: str = "SMD"
+    angle: float = 0.0
+    shape: str = "R"
 
 
 class ViaIR(BaseModel):

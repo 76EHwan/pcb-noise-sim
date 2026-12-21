@@ -61,8 +61,9 @@ def analyze_board_and_firmware(
     ioc_path: str,
     stackup: StackupConfig | None = None,
     user_overrides: dict[str, str] | None = None,
+    auto_detect_layers: bool = False,
 ) -> AnalysisReport:
-    board = parse_gerber_zip(gerber_zip_path, stackup=stackup)
+    board = parse_gerber_zip(gerber_zip_path, stackup=stackup, auto_detect_layers=auto_detect_layers)
     signal = parse_stm32_ioc(ioc_path)
     bindings, unmatched = match_signals_to_board(board, signal, user_overrides=user_overrides)
 

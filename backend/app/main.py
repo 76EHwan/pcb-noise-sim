@@ -44,6 +44,7 @@ class AnalyzePathsRequest(BaseModel):
     ioc_path: str = Field(default=BENCHMARK_IOC)
     stackup: StackupConfig | None = None
     user_overrides: dict[str, str] | None = None
+    auto_detect_layers: bool = False
 
 
 class SpiceSimulateRequest(BaseModel):
@@ -97,6 +98,7 @@ def analyze_paths(req: AnalyzePathsRequest) -> AnalysisReport:
             ioc_path=req.ioc_path,
             stackup=req.stackup,
             user_overrides=req.user_overrides,
+            auto_detect_layers=req.auto_detect_layers,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -108,7 +110,7 @@ def analyze_paths(req: AnalyzePathsRequest) -> AnalysisReport:
 async def analyze_upload(
     gerber_zip: UploadFile = File(...),
     ioc_file: UploadFile = File(...),
-    layer_count: int = Form(2),
+    layer_count: int | None = Form(None),
     board_thickness_mm: float = Form(1.6),
     dielectric_er: float = Form(4.4),
 ) -> AnalysisReport:
@@ -119,13 +121,19 @@ async def analyze_upload(
             shutil.copyfileobj(gerber_zip.file, f)
         with i_path.open("wb") as f:
             shutil.copyfileobj(ioc_file.file, f)
+        auto_detect = layer_count is None
         stackup = StackupConfig(
-            layer_count=layer_count,
+            layer_count=2 if layer_count is None else layer_count,
             board_thickness_mm=board_thickness_mm,
             dielectric_er=dielectric_er,
         )
         try:
-            return analyze_board_and_firmware(str(z_path), str(i_path), stackup=stackup)
+            return analyze_board_and_firmware(
+                str(z_path),
+                str(i_path),
+                stackup=stackup,
+                auto_detect_layers=auto_detect,
+            )
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Upload analysis failed: {exc}") from exc
 
