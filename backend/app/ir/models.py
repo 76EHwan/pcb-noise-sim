@@ -186,6 +186,39 @@ class HeatmapCell(BaseModel):
     dominant_domain: Literal["crosstalk", "si", "pi", "emi"]
 
 
+class ThermalHotspotIR(BaseModel):
+    id: str
+    component: str
+    role: str
+    x: float
+    y: float
+    power_w: float
+    theta_ja_c_per_w: float
+    delta_t_c: float
+    temp_c: float
+    note: str = ""
+
+
+class ThermalCell(BaseModel):
+    x: float
+    y: float
+    temp_c: float
+    delta_t_c: float
+    intensity: float = Field(ge=0.0, le=1.0)
+
+
+class ThermalSummaryIR(BaseModel):
+    ambient_c: float = 25.0
+    max_temp_c: float = 25.0
+    avg_temp_c: float = 25.0
+    max_delta_t_c: float = 0.0
+    total_power_w: float = 0.0
+    level: Literal["cool", "warm", "hot", "critical"] = "cool"
+    hotspots: list[ThermalHotspotIR] = Field(default_factory=list)
+    thermal_map: list[ThermalCell] = Field(default_factory=list)
+    note: str = ""
+
+
 class SpiceResult(BaseModel):
     aggressor_net: str
     victim_net: str
@@ -248,6 +281,7 @@ class AnalysisReport(BaseModel):
     pcb_nets: list[str]
     findings: list[NoiseFinding]
     heatmap: list[HeatmapCell]
+    thermal: ThermalSummaryIR = Field(default_factory=ThermalSummaryIR)
     top_crosstalk_spice: SpiceResult | None = None
     render_data: RenderData
     stackup: StackupConfig

@@ -7,6 +7,7 @@ from app.engine.emi_checker import analyze_emi
 from app.engine.pi_checker import analyze_pi
 from app.engine.si_checker import analyze_si
 from app.engine.spice_runner import run_crosstalk_spice
+from app.engine.thermal_estimator import estimate_board_thermal
 from app.ir.models import (
     AnalysisReport,
     BoardIR,
@@ -71,6 +72,7 @@ def analyze_board_and_firmware(
     si_findings = analyze_si(board, signal, bindings)
     pi_findings = analyze_pi(board, bindings)
     emi_findings, heatmap = analyze_emi(board, bindings, xt_findings + si_findings + pi_findings)
+    thermal = estimate_board_thermal(board, signal, bindings)
 
     all_findings = sorted(xt_findings + si_findings + pi_findings + emi_findings, key=lambda f: f.score, reverse=True)
 
@@ -107,6 +109,8 @@ def analyze_board_and_firmware(
         "named_net_count": len(named_nets),
         "total_net_count": len(board.nets),
         "has_netlist_source": board.has_netlist_source,
+        "max_temp_c": thermal.max_temp_c,
+        "thermal_level": thermal.level,
         "finding_counts_by_domain": dict(domain_counts),
         "finding_counts_by_severity": dict(sev_counts),
     }
@@ -128,6 +132,7 @@ def analyze_board_and_firmware(
         pcb_nets=sorted(board.nets.keys()),
         findings=all_findings,
         heatmap=heatmap,
+        thermal=thermal,
         top_crosstalk_spice=top_spice,
         render_data=_build_render_data(board),
         stackup=board.stackup,

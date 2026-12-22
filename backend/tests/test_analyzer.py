@@ -347,3 +347,24 @@ def test_upload_endpoint_auto_detects_and_allows_override(tmp_path: Path):
     assert resp_manual.status_code == 200, resp_manual.text
     assert resp_manual.json()["stackup"]["layer_count"] == 6
     assert resp_manual.json()["stackup"]["board_thickness_mm"] == pytest.approx(1.6)
+
+
+def test_thermal_estimator_blackpill_and_layer_cooling():
+    rep_2l = analyze_board_and_firmware(
+        str(DEMO_GERBER),
+        str(DEMO_IOC),
+        stackup=StackupConfig(layer_count=2, board_thickness_mm=1.6),
+    )
+    th2 = rep_2l.thermal
+    assert th2.max_temp_c > th2.ambient_c
+    assert th2.total_power_w > 0
+    assert len(th2.hotspots) >= 1
+    assert len(th2.thermal_map) >= 1
+    assert th2.level in ("cool", "warm", "hot", "critical")
+
+    rep_4l = analyze_board_and_firmware(
+        str(DEMO_GERBER),
+        str(DEMO_IOC),
+        stackup=StackupConfig(layer_count=4, board_thickness_mm=1.6),
+    )
+    assert rep_4l.thermal.max_temp_c < th2.max_temp_c

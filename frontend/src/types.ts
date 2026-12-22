@@ -63,6 +63,39 @@ export interface HeatmapCell {
   dominant_domain: "crosstalk" | "si" | "pi" | "emi";
 }
 
+export interface ThermalHotspot {
+  id: string;
+  component: string;
+  role: string;
+  x: number;
+  y: number;
+  power_w: number;
+  theta_ja_c_per_w: number;
+  delta_t_c: number;
+  temp_c: number;
+  note: string;
+}
+
+export interface ThermalCell {
+  x: number;
+  y: number;
+  temp_c: number;
+  delta_t_c: number;
+  intensity: number;
+}
+
+export interface ThermalSummary {
+  ambient_c: number;
+  max_temp_c: number;
+  avg_temp_c: number;
+  max_delta_t_c: number;
+  total_power_w: number;
+  level: "cool" | "warm" | "hot" | "critical";
+  hotspots: ThermalHotspot[];
+  thermal_map: ThermalCell[];
+  note: string;
+}
+
 export interface SpiceResult {
   aggressor_net: string;
   victim_net: string;
@@ -106,6 +139,8 @@ export interface AnalysisReport {
     named_net_count: number;
     total_net_count: number;
     has_netlist_source: boolean;
+    max_temp_c?: number;
+    thermal_level?: "cool" | "warm" | "hot" | "critical";
     finding_counts_by_domain: Record<string, number>;
     finding_counts_by_severity: Record<string, number>;
   };
@@ -123,6 +158,7 @@ export interface AnalysisReport {
   pcb_nets: string[];
   findings: NoiseFinding[];
   heatmap: HeatmapCell[];
+  thermal?: ThermalSummary;
   top_crosstalk_spice: SpiceResult | null;
   render_data: RenderData;
   stackup: StackupConfig;

@@ -26,6 +26,13 @@ const SEVERITY_LABELS: Record<NoiseFinding["severity"], string> = {
   low: "낮음",
 };
 
+const THERMAL_LABELS: Record<"cool" | "warm" | "hot" | "critical", string> = {
+  cool: "쾌적",
+  warm: "보통",
+  hot: "주의",
+  critical: "과열",
+};
+
 export default function App() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [report, setReport] = useState<AnalysisReport | null>(null);
@@ -320,10 +327,19 @@ export default function App() {
               <div><span className="muted">트랙:</span> <b>{report.board_summary.track_count}</b>개</div>
               <div><span className="muted">매칭:</span> <b>{report.signal_summary.matched_pin_count}/{report.signal_summary.configured_pin_count}</b>핀</div>
               <div><span className="muted">리스크:</span> <b>{report.findings.length}</b>건</div>
+              {report.thermal && (
+                <div>
+                  <span className="muted">발열:</span>{" "}
+                  <b className={`thermal-inline ${report.thermal.level}`}>
+                    {report.thermal.max_temp_c.toFixed(1)}°C ({THERMAL_LABELS[report.thermal.level]})
+                  </b>
+                </div>
+              )}
             </div>
             <PcbCanvas
               data={report.render_data}
               heatmap={report.heatmap}
+              thermal={report.thermal}
               selectedFinding={selectedFinding}
             />
           </section>

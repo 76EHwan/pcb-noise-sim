@@ -52,6 +52,18 @@ export function buildDiagnosticLogJson(
     warnings: report.warnings,
     findings_count: findings.length,
     findings,
+    thermal: report.thermal
+      ? {
+          ambient_c: report.thermal.ambient_c,
+          max_temp_c: report.thermal.max_temp_c,
+          avg_temp_c: report.thermal.avg_temp_c,
+          max_delta_t_c: report.thermal.max_delta_t_c,
+          total_power_w: report.thermal.total_power_w,
+          level: report.thermal.level,
+          note: report.thermal.note,
+          hotspots: report.thermal.hotspots,
+        }
+      : undefined,
     bindings: report.bindings,
     unmatched_pins: report.unmatched_pins,
     top_crosstalk_spice: report.top_crosstalk_spice,
@@ -78,7 +90,23 @@ export function buildDiagnosticLogMarkdown(
   lines.push(`- **MCU**: ${ss.mcu_part} (${ss.sysclk_mhz} MHz)`);
   lines.push(`- **트랙 / 비아 / 포어**: ${bs.track_count} / ${bs.via_count} / ${bs.pour_count}`);
   lines.push(`- **핀 매칭**: ${ss.matched_pin_count}/${ss.configured_pin_count}`);
+  if (report.thermal) {
+    lines.push(
+      `- **추정 발열**: 최고 ${report.thermal.max_temp_c.toFixed(1)}°C (ΔT +${report.thermal.max_delta_t_c.toFixed(1)}°C, 평균 ${report.thermal.avg_temp_c.toFixed(1)}°C, 총 ${report.thermal.total_power_w.toFixed(2)} W, 등급: ${report.thermal.level})`
+    );
+  }
   lines.push("");
+
+  if (report.thermal && report.thermal.hotspots.length > 0) {
+    lines.push(`## 주요 발열원 (${report.thermal.hotspots.length}개)`);
+    lines.push("");
+    for (const h of report.thermal.hotspots) {
+      lines.push(
+        `- **${h.component}** (${h.role}): ${h.temp_c.toFixed(1)}°C (ΔT +${h.delta_t_c.toFixed(1)}°C, ${h.power_w.toFixed(2)} W, θJA ${h.theta_ja_c_per_w.toFixed(1)} °C/W) — ${h.note}`
+      );
+    }
+    lines.push("");
+  }
 
   if (report.warnings.length > 0) {
     lines.push("## 경고");
